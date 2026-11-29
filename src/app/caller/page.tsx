@@ -30,12 +30,35 @@ export default function CallingDeskPage() {
   const [followUpTime, setFollowUpTime] = useState('Tomorrow 11 AM');
   const [submittingOutcome, setSubmittingOutcome] = useState(false);
 
+  const LOCAL_SAVED_SITES_KEY = 'veer_local_logged_sites_v3';
+
+  const getLocalSites = (): any[] => {
+    try {
+      const stored = localStorage.getItem(LOCAL_SAVED_SITES_KEY);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const updateLocalSite = (leadId: string, updates: Record<string, any>) => {
+    try {
+      const list = getLocalSites();
+      const updated = list.map((item) => (item.id === leadId ? { ...item, ...updates } : item));
+      localStorage.setItem(LOCAL_SAVED_SITES_KEY, JSON.stringify(updated));
+    } catch {
+      // silent
+    }
+  };
+
   useEffect(() => {
     setMounted(true);
   }, []);
 
   const fetchAllData = async (isBackground = false) => {
     if (!isBackground) setInitialLoading(true);
+
+    const localList = getLocalSites();
 
     try {
       const callerId = 'user_caller_1';
@@ -45,11 +68,37 @@ export default function CallingDeskPage() {
 
       const [poolData, myData, fuData] = await Promise.all([poolPromise, myLeadsPromise, fuPromise]);
 
-      if (poolData.success) setPoolLeads(poolData.leads);
-      if (myData.success) setMyLeads(myData.leads);
+      if (poolData.success) {
+        const serverPool = Array.isArray(poolData.leads) ? poolData.leads : [];
+        const mergedPool = [...serverPool];
+        for (const loc of localList) {
+          const isUnclaimed = !loc.status || loc.status === 'UNCLAIMED';
+          if (isUnclaimed && !mergedPool.some((m) => m.id === loc.id || (m.contact_phone && m.contact_phone === loc.contact_phone))) {
+            mergedPool.unshift(loc);
+          }
+        }
+        setPoolLeads(mergedPool);
+      } else if (localList.length > 0) {
+        setPoolLeads(localList.filter((l) => !l.status || l.status === 'UNCLAIMED'));
+      }
+
+      if (myData.success) {
+        const serverMy = Array.isArray(myData.leads) ? myData.leads : [];
+        const mergedMy = [...serverMy];
+        for (const loc of localList) {
+          if (loc.claimed_by_name === (staffName || 'Staff') && !mergedMy.some((m) => m.id === loc.id)) {
+            mergedMy.unshift(loc);
+          }
+        }
+        setMyLeads(mergedMy);
+      }
+
       if (fuData.success) setFollowUps(fuData.followUps);
     } catch (e) {
       console.error('Silent auto-sync error:', e);
+      if (localList.length > 0) {
+        setPoolLeads(localList.filter((l) => !l.status || l.status === 'UNCLAIMED'));
+      }
     } finally {
       if (!isBackground) setInitialLoading(false);
     }
@@ -69,11 +118,13 @@ export default function CallingDeskPage() {
 
   // Claim Lead
   const handleClaim = async (leadId: string) => {
+    const resolvedCaller = staffName || 'Staff';
+    updateLocalSite(leadId, { status: 'CLAIMED', claimed_by_name: resolvedCaller });
     try {
       const res = await fetch(`/api/leads/${leadId}/claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ caller_id: 'user_caller_1', caller_name: staffName || 'Staff' }),
+        body: JSON.stringify({ caller_id: 'user_caller_1', caller_name: resolvedCaller }),
       });
       const data = await res.json();
       if (data.success) {
@@ -84,6 +135,8 @@ export default function CallingDeskPage() {
       }
     } catch (e) {
       console.error(e);
+      fetchAllData(true);
+      setActiveTab('MY_CALLS');
     }
   };
 
@@ -91,6 +144,9 @@ export default function CallingDeskPage() {
   const submitOutcome = async (status: string, extraNote = '') => {
     if (!activeLead) return;
     setSubmittingOutcome(true);
+
+    const resolvedCaller = staffName || 'Staff';
+    updateLocalSite(activeLead.id, { status, last_outcome: status });
 
     let scheduledDate: string | null = null;
     if (status === 'CALLBACK_REQUESTED') {
@@ -106,7 +162,7 @@ export default function CallingDeskPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           caller_id: 'user_caller_1',
-          caller_name: staffName || 'Staff',
+          caller_name: resolvedCaller,
           call_status: status,
           notes: callNotes ? `${callNotes}. ${extraNote}` : extraNote || 'Outcome updated',
           duration_seconds: 60,
@@ -125,6 +181,8 @@ export default function CallingDeskPage() {
       }
     } catch (e) {
       console.error(e);
+      setActiveLead(null);
+      fetchAllData(true);
     } finally {
       setSubmittingOutcome(false);
     }

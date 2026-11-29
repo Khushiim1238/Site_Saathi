@@ -38,14 +38,53 @@ export default function AdminDashboardPage() {
 
   const fetchStats = async (isBackground = false) => {
     if (!isBackground) setInitialLoading(true);
+    let localList: any[] = [];
+    try {
+      const stored = localStorage.getItem('veer_local_logged_sites_v3');
+      if (stored) localList = JSON.parse(stored);
+    } catch {
+      // silent
+    }
+
     try {
       const res = await fetch('/api/analytics');
       const json = await res.json();
-      if (json.success) setData(json.analytics);
+      if (json.success && json.analytics) {
+        const a = json.analytics;
+        const localUnclaimed = localList.filter((l) => !l.status || l.status === 'UNCLAIMED').length;
+        const localWon = localList.filter((l) => l.status === 'WON').length;
+        const localTotal = localList.length;
+
+        const effectiveTotal = Math.max(a.totalLeads || 0, localTotal);
+        const effectiveWon = Math.max(a.wonCount || 0, localWon);
+        const effectiveUnclaimed = Math.max(a.statusCounts?.UNCLAIMED || 0, localUnclaimed);
+
+        setData({
+          ...a,
+          totalLeads: effectiveTotal,
+          wonCount: effectiveWon,
+          statusCounts: {
+            ...a.statusCounts,
+            UNCLAIMED: effectiveUnclaimed,
+          },
+        });
+        return;
+      }
     } catch (e) {
       console.error('Silent auto-sync error:', e);
     } finally {
       if (!isBackground) setInitialLoading(false);
+    }
+
+    if (localList.length > 0) {
+      setData((prev: any) => ({
+        ...prev,
+        totalLeads: localList.length,
+        wonCount: localList.filter((l) => l.status === 'WON').length,
+        statusCounts: {
+          UNCLAIMED: localList.filter((l) => !l.status || l.status === 'UNCLAIMED').length,
+        },
+      }));
     }
   };
 

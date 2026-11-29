@@ -23,14 +23,30 @@ export default function Navbar() {
 
   useEffect(() => {
     const fetchPoolCount = async () => {
+      let localUnclaimed = 0;
+      try {
+        const stored = localStorage.getItem('veer_local_logged_sites_v3');
+        if (stored) {
+          const list = JSON.parse(stored);
+          localUnclaimed = Array.isArray(list) ? list.filter((l: any) => !l.status || l.status === 'UNCLAIMED').length : 0;
+        }
+      } catch {
+        // silent
+      }
+
       try {
         const res = await fetch('/api/leads?status=UNCLAIMED');
         const data = await res.json();
         if (data.success && Array.isArray(data.leads)) {
-          setUnclaimedCount(data.leads.length);
+          setUnclaimedCount(Math.max(data.leads.length, localUnclaimed));
+          return;
         }
       } catch (e) {
         // silent
+      }
+
+      if (localUnclaimed > 0) {
+        setUnclaimedCount(localUnclaimed);
       }
     };
     fetchPoolCount();
