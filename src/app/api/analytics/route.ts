@@ -1,17 +1,41 @@
 import { NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
 
 export async function GET() {
   try {
-    const db = getDb();
+    // 1. Fetch all leads summary
+    const { data: leads, error: leadsErr } = await supabase
+      .from('site_leads')
+      .select('id, status, captured_by_name, claimed_by_name, created_at, project_name, contact_phone');
 
-    // 1. Total leads by status
-    const statusCountsRaw = db.prepare(`
-      SELECT status, COUNT(*) as count
-      FROM leads
-      GROUP BY status
-    `).all() as { status: string; count: number }[];
+    if (leadsErr) {
+      console.error('Analytics fetch leads error:', leadsErr);
+      return NextResponse.json({
+        success: true,
+        analytics: {
+          totalLeads: 0,
+          wonCount: 0,
+          conversionRate: '0',
+          statusCounts: {
+            UNCLAIMED: 0,
+            CLAIMED: 0,
+            CONTACTED: 0,
+            INTERESTED: 0,
+            QUOTE_SENT: 0,
+            WON: 0,
+            LOST: 0,
+            INVALID: 0,
+          },
+          agentStats: [],
+          callerStats: [],
+          pendingFollowUps: 0,
+          overdueFollowUps: 0,
+          recentActivities: [],
+        },
+      });
+    }
 
+    const allLeads = leads || [];
     const statusCounts: Record<string, number> = {
       UNCLAIMED: 0,
       CLAIMED: 0,
@@ -22,68 +46,77 @@ export async function GET() {
       LOST: 0,
       INVALID: 0,
     };
-    let totalLeads = 0;
-    statusCountsRaw.forEach((row) => {
-      statusCounts[row.status] = Number(row.count);
-      totalLeads += Number(row.count);
-    });
+
+    const agentMap: Record<string, { name: string; id: string; leads_captured: number; last_submission_at: string }> = {};
+    const callerMap: Record<string, { name: string; id: string; leads_claimed: number; deals_won: number; total_calls_made: number }> = {};
+
+    let totalLeads = allLeads.length;
+
+    for (const lead of allLeads) {
+      const st = lead.status || 'UNCLAIMED';
+      if (statusCounts[st] !== undefined) {
+        statusCounts[st]++;
+      } else {
+        statusCounts[st] = 1;
+      }
+
+      // Agent aggregation
+      const agent = (lead.captured_by_name || 'Staff').trim();
+      if (!agentMap[agent]) {
+        agentMap[agent] = {
+          name: agent,
+          id: agent,
+          leads_captured: 0,
+          last_submission_at: lead.created_at,
+        };
+      }
+      agentMap[agent].leads_captured++;
+      if (new Date(lead.created_at) > new Date(agentMap[agent].last_submission_at)) {
+        agentMap[agent].last_submission_at = lead.created_at;
+      }
+
+      // Caller aggregation
+      if (lead.claimed_by_name) {
+        const caller = lead.claimed_by_name.trim();
+        if (!callerMap[caller]) {
+          callerMap[caller] = {
+            name: caller,
+            id: caller,
+            leads_claimed: 0,
+            deals_won: 0,
+            total_calls_made: 0,
+          };
+        }
+        callerMap[caller].leads_claimed++;
+        if (lead.status === 'WON') {
+          callerMap[caller].deals_won++;
+        }
+      }
+    }
 
     const wonCount = statusCounts['WON'] || 0;
     const conversionRate = totalLeads > 0 ? ((wonCount / totalLeads) * 100).toFixed(1) : '0';
 
-    // 2. Field Agent Performance (Only real staff who logged visits)
-    const agentStats = db.prepare(`
-      SELECT 
-        COALESCE(l.captured_by_name, 'Staff') as name,
-        COALESCE(l.captured_by_name, 'Staff') as id,
-        '' as phone,
-        COUNT(l.id) as leads_captured,
-        MAX(l.created_at) as last_submission_at
-      FROM leads l
-      WHERE l.captured_by_name IS NOT NULL AND l.captured_by_name != ''
-      GROUP BY l.captured_by_name
-      ORDER BY leads_captured DESC
-    `).all();
+    const agentStats = Object.values(agentMap).sort((a, b) => b.leads_captured - a.leads_captured);
+    const callerStats = Object.values(callerMap).sort((a, b) => b.deals_won - a.deals_won);
 
-    // 3. Telecaller Performance (Only real staff who claimed or called leads)
-    const callerStats = db.prepare(`
-      SELECT 
-        COALESCE(l.claimed_by_name, 'Telecaller') as name,
-        COALESCE(l.claimed_by_name, 'Telecaller') as id,
-        '' as phone,
-        COUNT(DISTINCT l.id) as leads_claimed,
-        SUM(CASE WHEN l.status = 'WON' THEN 1 ELSE 0 END) as deals_won,
-        (SELECT COUNT(*) FROM call_logs cl WHERE cl.lead_id = l.id) as total_calls_made
-      FROM leads l
-      WHERE l.claimed_by_name IS NOT NULL AND l.claimed_by_name != ''
-      GROUP BY l.claimed_by_name
-      ORDER BY deals_won DESC
-    `).all();
-
-    // 4. Follow-up status
+    // 2. Follow-ups
     const nowIso = new Date().toISOString();
-    const pendingFollowUps = db.prepare(`
-      SELECT COUNT(*) as count FROM follow_ups WHERE status = 'PENDING'
-    `).get() as { count: number };
+    const { data: followUps } = await supabase
+      .from('site_follow_ups')
+      .select('id, status, scheduled_at')
+      .eq('status', 'PENDING');
 
-    const overdueFollowUps = db.prepare(`
-      SELECT COUNT(*) as count FROM follow_ups WHERE status = 'PENDING' AND scheduled_at < ?
-    `).get(nowIso) as { count: number };
+    const pendingList = followUps || [];
+    const pendingFollowUps = pendingList.length;
+    const overdueFollowUps = pendingList.filter((f) => f.scheduled_at && f.scheduled_at < nowIso).length;
 
-    // 5. Recent Activity Audit Trail (latest 20 events)
-    const recentActivities = db.prepare(`
-      SELECT 
-        a.*,
-        u.name as user_name,
-        u.role as user_role,
-        l.project_name as lead_project_name,
-        l.contact_phone as lead_contact_phone
-      FROM activities a
-      LEFT JOIN users u ON a.user_id = u.id
-      LEFT JOIN leads l ON a.lead_id = l.id
-      ORDER BY a.created_at DESC
-      LIMIT 20
-    `).all();
+    // 3. Recent activities
+    const { data: recentActivities } = await supabase
+      .from('site_activities')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(20);
 
     return NextResponse.json({
       success: true,
@@ -94,9 +127,9 @@ export async function GET() {
         statusCounts,
         agentStats,
         callerStats,
-        pendingFollowUps: pendingFollowUps.count,
-        overdueFollowUps: overdueFollowUps.count,
-        recentActivities,
+        pendingFollowUps,
+        overdueFollowUps,
+        recentActivities: recentActivities || [],
       },
     });
   } catch (error) {

@@ -1,41 +1,43 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
 
 export async function GET(request: NextRequest) {
   try {
     const searchParams = request.nextUrl.searchParams;
-    const callerId = searchParams.get('caller_id');
     const status = searchParams.get('status') || 'PENDING';
 
-    const db = getDb();
-    let query = `
-      SELECT 
-        fu.*,
-        l.project_name as lead_project_name,
-        l.contact_name as lead_contact_name,
-        l.contact_phone as lead_contact_phone,
-        l.site_address as lead_site_address,
-        u.name as caller_name
-      FROM follow_ups fu
-      JOIN leads l ON fu.lead_id = l.id
-      JOIN users u ON fu.caller_id = u.id
-      WHERE 1=1
-    `;
-    const params: any[] = [];
-
-    if (callerId) {
-      query += ` AND fu.caller_id = ?`;
-      params.push(callerId);
-    }
+    let query = supabase.from('site_follow_ups').select(`
+      *,
+      site_leads (
+        project_name,
+        contact_name,
+        contact_phone,
+        site_address
+      )
+    `);
 
     if (status !== 'ALL') {
-      query += ` AND fu.status = ?`;
-      params.push(status);
+      query = query.eq('status', status);
     }
 
-    query += ` ORDER BY fu.scheduled_at ASC`;
+    query = query.order('scheduled_at', { ascending: true });
 
-    const followUps = db.prepare(query).all(...params);
+    const { data, error } = await query;
+
+    if (error) {
+      console.error('Fetch followups error:', error);
+      return NextResponse.json({ success: true, followUps: [] });
+    }
+
+    // Flatten lead info for frontend compatibility
+    const followUps = (data || []).map((fu: any) => ({
+      ...fu,
+      lead_project_name: fu.site_leads?.project_name,
+      lead_contact_name: fu.site_leads?.contact_name,
+      lead_contact_phone: fu.site_leads?.contact_phone,
+      lead_site_address: fu.site_leads?.site_address,
+    }));
+
     return NextResponse.json({ success: true, followUps });
   } catch (error) {
     if ((error as any)?.digest) throw error;
@@ -53,14 +55,19 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Follow-up ID is required' }, { status: 400 });
     }
 
-    const db = getDb();
     const now = new Date().toISOString();
 
-    db.prepare(`
-      UPDATE follow_ups
-      SET status = ?, completed_at = ?
-      WHERE id = ?
-    `).run(status, status === 'COMPLETED' ? now : null, id);
+    const { error } = await supabase
+      .from('site_follow_ups')
+      .update({
+        status,
+        completed_at: status === 'COMPLETED' ? now : null,
+      })
+      .eq('id', id);
+
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    }
 
     return NextResponse.json({ success: true });
   } catch (error: any) {

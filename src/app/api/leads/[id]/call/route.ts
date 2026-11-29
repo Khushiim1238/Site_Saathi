@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
 import { randomUUID } from 'node:crypto';
 
 export async function POST(
@@ -10,8 +10,9 @@ export async function POST(
     const { id } = await params;
     const body = await request.json();
     const {
-      caller_id,
-      call_status, // INTERESTED, CALLBACK_REQUESTED, QUOTE_SENT, WON, NOT_INTERESTED, UNREACHABLE, INVALID_NUMBER
+      caller_id = 'user_caller_1',
+      caller_name,
+      call_status,
       notes,
       duration_seconds = 0,
       follow_up_date,
@@ -19,18 +20,17 @@ export async function POST(
       lost_reason,
     } = body;
 
-    if (!caller_id || !call_status) {
+    if (!call_status) {
       return NextResponse.json(
-        { success: false, error: 'Caller ID and Call Status are required' },
+        { success: false, error: 'Call Status is required' },
         { status: 400 }
       );
     }
 
-    const db = getDb();
+    const resolvedCallerName = caller_name?.trim() || 'Telecaller';
     const now = new Date().toISOString();
-    const caller = db.prepare('SELECT name FROM users WHERE id = ?').get(caller_id) as any;
 
-    // 1. Map call_status to lead status
+    // Map call_status to lead status
     let newLeadStatus = 'CONTACTED';
     if (call_status === 'INTERESTED') newLeadStatus = 'INTERESTED';
     else if (call_status === 'QUOTE_SENT') newLeadStatus = 'QUOTE_SENT';
@@ -39,44 +39,72 @@ export async function POST(
     else if (call_status === 'INVALID_NUMBER') newLeadStatus = 'INVALID';
     else if (call_status === 'CALLBACK_REQUESTED' || call_status === 'UNREACHABLE') newLeadStatus = 'CLAIMED';
 
-    // 2. Insert call log
+    // 1. Insert into site_call_logs
     const callLogId = 'call_' + randomUUID().substring(0, 8);
-    db.prepare(`
-      INSERT INTO call_logs (id, lead_id, caller_id, call_status, notes, duration_seconds, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(callLogId, id, caller_id, call_status, notes || null, Number(duration_seconds) || 0, now);
+    const { error: callErr } = await supabase.from('site_call_logs').insert([
+      {
+        id: callLogId,
+        lead_id: id,
+        caller_id,
+        caller_name: resolvedCallerName,
+        call_status,
+        notes: notes || null,
+        duration_seconds: Number(duration_seconds) || 0,
+      },
+    ]);
 
-    // 3. Update lead
-    db.prepare(`
-      UPDATE leads
-      SET 
-        status = ?,
-        last_contacted_at = ?,
-        lost_reason = ?,
-        updated_at = ?
-      WHERE id = ?
-    `).run(newLeadStatus, now, lost_reason || (call_status === 'NOT_INTERESTED' ? notes : null), now, id);
+    if (callErr) {
+      console.error('Supabase insert call log error:', callErr);
+    }
 
-    // 4. Record follow-up if requested
+    // 2. Update site_leads
+    const { error: leadErr } = await supabase
+      .from('site_leads')
+      .update({
+        status: newLeadStatus,
+        last_contacted_at: now,
+        lost_reason: lost_reason || (call_status === 'NOT_INTERESTED' ? notes : null),
+        updated_at: now,
+      })
+      .eq('id', id);
+
+    if (leadErr) {
+      console.error('Supabase update lead error:', leadErr);
+    }
+
+    // 3. Record follow-up if requested
     let followUpId: string | null = null;
     if (follow_up_date) {
       followUpId = 'fu_' + randomUUID().substring(0, 8);
-      db.prepare(`
-        INSERT INTO follow_ups (id, lead_id, caller_id, scheduled_at, reason, status, created_at)
-        VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
-      `).run(followUpId, id, caller_id, follow_up_date, follow_up_reason || notes || 'Scheduled follow-up call', now);
+      await supabase.from('site_follow_ups').insert([
+        {
+          id: followUpId,
+          lead_id: id,
+          caller_id,
+          caller_name: resolvedCallerName,
+          scheduled_at: follow_up_date,
+          reason: follow_up_reason || notes || 'Scheduled follow-up call',
+          status: 'PENDING',
+        },
+      ]);
     }
 
-    // 5. Record activity
+    // 4. Record activity
     const actId = 'act_' + randomUUID().substring(0, 8);
-    let desc = `${caller?.name || 'Telecaller'} called customer. Status: ${call_status}.`;
+    let desc = `${resolvedCallerName} logged call outcome: ${call_status}.`;
     if (notes) desc += ` Notes: "${notes}"`;
     if (follow_up_date) desc += ` Follow-up scheduled for ${new Date(follow_up_date).toLocaleString()}.`;
 
-    db.prepare(`
-      INSERT INTO activities (id, lead_id, user_id, action, description, created_at)
-      VALUES (?, ?, ?, 'CALL_LOGGED', ?, ?)
-    `).run(actId, id, caller_id, desc, now);
+    await supabase.from('site_activities').insert([
+      {
+        id: actId,
+        lead_id: id,
+        user_id: caller_id,
+        user_name: resolvedCallerName,
+        action: 'CALL_LOGGED',
+        description: desc,
+      },
+    ]);
 
     return NextResponse.json({
       success: true,
@@ -89,4 +117,3 @@ export async function POST(
     return NextResponse.json({ success: false, error: error.message || 'Failed to log call' }, { status: 500 });
   }
 }
-

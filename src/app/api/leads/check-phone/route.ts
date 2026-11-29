@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
+import { supabase } from '@/lib/supabase';
 
 export async function GET(request: NextRequest) {
   try {
@@ -10,23 +10,24 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ exists: false });
     }
 
-    const db = getDb();
-    // Normalize phone (remove +91 or leading 0s or spaces)
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
 
-    const existingLead = db.prepare(`
-      SELECT l.id, l.project_name, l.contact_name, l.status, l.created_at, u.name as captured_by_name
-      FROM leads l
-      LEFT JOIN users u ON l.captured_by_id = u.id
-      WHERE l.contact_phone LIKE ?
-      ORDER BY l.created_at DESC
-      LIMIT 1
-    `).get(`%${cleanPhone}%`) as any;
+    const { data: leads, error } = await supabase
+      .from('site_leads')
+      .select('id, project_name, contact_name, status, created_at, captured_by_name')
+      .ilike('contact_phone', `%${cleanPhone}%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
 
-    if (existingLead) {
+    if (error) {
+      console.error('Check phone error:', error);
+      return NextResponse.json({ exists: false });
+    }
+
+    if (leads && leads.length > 0) {
       return NextResponse.json({
         exists: true,
-        lead: existingLead,
+        lead: leads[0],
       });
     }
 
@@ -37,4 +38,3 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ exists: false, error: 'Database check failed' }, { status: 500 });
   }
 }
-
