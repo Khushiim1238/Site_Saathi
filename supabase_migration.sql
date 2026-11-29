@@ -1,7 +1,7 @@
 -- ========================================================
 -- Site Saathi / Vardhman Site CRM Supabase Schema Migration
 -- Run this script in your Supabase SQL Editor:
--- https://supabase.com/dashboard/project/tupbhcjhswcvyxgymkth/sql
+-- https://supabase.com/dashboard/project/yxdgwdlerkmtzulccfci/sql
 -- ========================================================
 
 -- 1. Create site_leads table
