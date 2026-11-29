@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 export async function GET() {
   try {
     const db = getDb();
-    const users = db.prepare('SELECT id, name, email, phone, role, pin, is_active, created_at FROM users WHERE is_active = 1 ORDER BY role DESC, name ASC').all() as unknown as User[];
+    const users = db.prepare("SELECT id, name, email, phone, role, pin, is_active, created_at FROM users WHERE is_active = 1 AND id NOT IN ('user_agent_1', 'user_caller_1', 'user_admin_1') ORDER BY role DESC, name ASC").all() as unknown as User[];
     return NextResponse.json({ success: true, users });
   } catch (error) {
     console.error('Error fetching users:', error);

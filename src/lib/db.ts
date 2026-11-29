@@ -16,16 +16,7 @@ function ensureDbFile() {
     }
   }
 
-  // On Vercel, copy bundled database to /tmp so all seed users and leads exist
-  if (isVercel && !fs.existsSync(dbPath)) {
-    if (fs.existsSync(localDbPath)) {
-      try {
-        fs.copyFileSync(localDbPath, dbPath);
-      } catch (err) {
-        console.warn('Could not copy bundled db to /tmp, will initialize fresh:', err);
-      }
-    }
-  }
+
 }
 
 let dbInstance: DatabaseSync | null = null;
@@ -159,32 +150,13 @@ function initTables(db: DatabaseSync) {
     }
   }
 
-  seedInitialData(db);
-}
-
-function seedInitialData(db: DatabaseSync) {
-  const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
-  if (userCount.count > 0) return;
-
-  const now = new Date().toISOString();
-
-  // Insert default users (Required for PIN login & roles)
-  const insertUser = db.prepare(`
-    INSERT INTO users (id, name, email, phone, role, pin, is_active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+  // Generic fallback IDs for foreign key integrity without any fake profiles
+  db.exec(`
+    INSERT OR IGNORE INTO users (id, name, email, role, pin, is_active, created_at)
+    VALUES ('user_agent_1', 'Staff', 'staff@veer.local', 'FIELD_AGENT', '1234', 1, '2026-01-01T00:00:00.000Z');
+    INSERT OR IGNORE INTO users (id, name, email, role, pin, is_active, created_at)
+    VALUES ('user_caller_1', 'Caller', 'caller@veer.local', 'CALLER', '1234', 1, '2026-01-01T00:00:00.000Z');
+    INSERT OR IGNORE INTO users (id, name, email, role, pin, is_active, created_at)
+    VALUES ('user_admin_1', 'Manager', 'admin@veer.local', 'MANAGER', '1234', 1, '2026-01-01T00:00:00.000Z');
   `);
-
-  const uAdmin = 'user_admin_1';
-  const uAgent1 = 'user_agent_1';
-  const uAgent2 = 'user_agent_2';
-  const uCaller1 = 'user_caller_1';
-  const uCaller2 = 'user_caller_2';
-
-  insertUser.run(uAdmin, 'Mr. Sharma (Director/Manager)', 'sharma@business.com', '9876543210', 'MANAGER', '1234', now);
-  insertUser.run(uAgent1, 'Vikram Singh (Field Agent)', 'vikram@business.com', '9811122233', 'FIELD_AGENT', '1234', now);
-  insertUser.run(uAgent2, 'Amit Kumar (Field Agent)', 'amit@business.com', '9822233344', 'FIELD_AGENT', '1234', now);
-  insertUser.run(uCaller1, 'Pooja Verma (Telecaller)', 'pooja@business.com', '9833344455', 'CALLER', '1234', now);
-  insertUser.run(uCaller2, 'Rohan Mehra (Telecaller)', 'rohan@business.com', '9844455566', 'CALLER', '1234', now);
-
-  // ZERO fake demo leads: The database starts 100% clean so only real entered data appears.
 }

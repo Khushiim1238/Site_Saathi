@@ -31,35 +31,33 @@ export async function GET() {
     const wonCount = statusCounts['WON'] || 0;
     const conversionRate = totalLeads > 0 ? ((wonCount / totalLeads) * 100).toFixed(1) : '0';
 
-    // 2. Field Agent Performance
+    // 2. Field Agent Performance (Only real staff who logged visits)
     const agentStats = db.prepare(`
       SELECT 
-        u.id,
-        u.name,
-        u.phone,
+        COALESCE(l.captured_by_name, 'Staff') as name,
+        COALESCE(l.captured_by_name, 'Staff') as id,
+        '' as phone,
         COUNT(l.id) as leads_captured,
         MAX(l.created_at) as last_submission_at
-      FROM users u
-      LEFT JOIN leads l ON u.id = l.captured_by_id
-      WHERE u.role = 'FIELD_AGENT'
-      GROUP BY u.id
+      FROM leads l
+      WHERE l.captured_by_name IS NOT NULL AND l.captured_by_name != ''
+      GROUP BY l.captured_by_name
       ORDER BY leads_captured DESC
     `).all();
 
-    // 3. Telecaller Performance
+    // 3. Telecaller Performance (Only real staff who claimed or called leads)
     const callerStats = db.prepare(`
       SELECT 
-        u.id,
-        u.name,
-        u.phone,
+        COALESCE(l.claimed_by_name, 'Telecaller') as name,
+        COALESCE(l.claimed_by_name, 'Telecaller') as id,
+        '' as phone,
         COUNT(DISTINCT l.id) as leads_claimed,
         SUM(CASE WHEN l.status = 'WON' THEN 1 ELSE 0 END) as deals_won,
-        (SELECT COUNT(*) FROM call_logs cl WHERE cl.caller_id = u.id) as total_calls_made
-      FROM users u
-      LEFT JOIN leads l ON u.id = l.claimed_by_id
-      WHERE u.role = 'CALLER'
-      GROUP BY u.id
-      ORDER BY deals_won DESC, total_calls_made DESC
+        (SELECT COUNT(*) FROM call_logs cl WHERE cl.lead_id = l.id) as total_calls_made
+      FROM leads l
+      WHERE l.claimed_by_name IS NOT NULL AND l.claimed_by_name != ''
+      GROUP BY l.claimed_by_name
+      ORDER BY deals_won DESC
     `).all();
 
     // 4. Follow-up status

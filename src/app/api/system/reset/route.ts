@@ -15,6 +15,7 @@ export async function POST(request: NextRequest) {
         DELETE FROM call_logs;
         DELETE FROM follow_ups;
         DELETE FROM leads;
+        DELETE FROM users WHERE id NOT IN ('user_agent_1', 'user_caller_1', 'user_admin_1');
       `);
 
       return NextResponse.json({

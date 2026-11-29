@@ -127,7 +127,7 @@ export default function FieldAgentPage() {
   const [showHistory, setShowHistory] = useState(false);
   const [myLeads, setMyLeads] = useState<any[]>([]);
 
-  const LOCAL_SAVED_SITES_KEY = 'veer_local_logged_sites_v2';
+  const LOCAL_SAVED_SITES_KEY = 'veer_local_logged_sites_v3';
 
   const fetchRecentSubmissions = async () => {
     let localList: any[] = [];

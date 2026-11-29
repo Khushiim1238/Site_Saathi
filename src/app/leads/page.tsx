@@ -30,7 +30,7 @@ export default function MasterLeadsPage() {
     setLoading(true);
     let localList: any[] = [];
     try {
-      const stored = localStorage.getItem('veer_local_logged_sites_v2');
+      const stored = localStorage.getItem('veer_local_logged_sites_v3');
       if (stored) localList = JSON.parse(stored);
     } catch {
       // silent
